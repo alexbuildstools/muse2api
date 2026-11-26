@@ -862,9 +862,20 @@ class MuseEngine:
             method = event.get("method") or ""
             params = event.get("params") or {}
             if method == "Network.loadingFailed":
-                log.warning("【浏览器网络失败】stage=%s request=%s type=%s error=%s canceled=%s",
-                            stage, params.get("requestId", ""), params.get("type", ""),
-                            params.get("errorText", ""), params.get("canceled", False))
+                request_id = params.get("requestId", "")
+                resource_type = params.get("type", "")
+                error_text = params.get("errorText", "")
+                canceled = params.get("canceled", False)
+                message = "【浏览器网络失败】stage=%s request=%s type=%s error=%s canceled=%s"
+                args = (stage, request_id, resource_type, error_text, canceled)
+                # Chromium routinely cancels an old <video>/<audio> request when
+                # the page navigates, swaps media, or is closed after a result
+                # has already been downloaded.  Keep real failures at WARNING.
+                if (canceled and str(resource_type).lower() == "media"
+                        and error_text == "net::ERR_ABORTED"):
+                    log.debug(message, *args)
+                else:
+                    log.warning(message, *args)
             elif method == "Network.responseReceived":
                 response = params.get("response") or {}
                 status = int(response.get("status") or 0)
