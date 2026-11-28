@@ -2020,6 +2020,44 @@ class MuseEngine:
                     return p
         return None
 
+    def _try_download_fallback(self, src: str, timeout: int) -> str | None:
+        """尝试让 Chromium 直接下载成品；下载能力不可用时交给调用方回退。"""
+        try:
+            return self._download_fallback(src, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001
+            # 某些离线测试或旧页面没有下载上下文，不能因此阻断原有提取链路。
+            log.debug("【媒体取回】直接下载失败，回退 CDP 提取 src=%s err=%s",
+                      (src or "")[:100], exc)
+            return None
+
+    def _download_timeout(self, deadline: float) -> int:
+        configured = max(5, int(getattr(self.cfg, "video_download_timeout", 30)))
+        if not math.isfinite(deadline):
+            return configured
+        return max(1, min(configured, int(max(0, deadline - time.monotonic()))))
+
+    def _finalize_downloaded_media(self, path: str, expect: str, att: dict,
+                                   upload_hashes: set, baseline_sources: set):
+        """校验并移动浏览器下载的文件，返回结果和是否命中上传参考素材。"""
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        if digest in upload_hashes:
+            os.remove(path)
+            log.warning("下载到的文件是本次上传的参考素材，忽略并继续等待")
+            baseline_sources |= {att.get(k) for k in ("src", "vSrc", "iSrc") if att.get(k)}
+            return None, True
+
+        ext = os.path.splitext(path)[1].lower() or ".bin"
+        name = f"{uuid.uuid4().hex}{ext}"
+        dst = os.path.join(self.cfg.media_dir, name)
+        shutil.move(path, dst)
+        kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
+        if expect == "video" and kind != "video":
+            raise MuseGenerationError(f"期望生成视频，但下载成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+        return ({"path": dst, "filename": name, "size": os.path.getsize(dst), "ext": ext, "mime": "",
+                 "kind": kind, "via": "download", "attachment": att.get("tid"),
+                 "w": att.get("w"), "h": att.get("h")}, False)
+
     def _normalize_image(self, img: str) -> tuple[str, str]:
         """Normalize one reference file (image/video/audio/document) and enforce
         source, MIME, size and video-duration policy."""
@@ -2310,6 +2348,22 @@ class MuseEngine:
 
             data = mime = url = None
             selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
+
+            # 视频不要先经 Runtime.evaluate 读取为 ArrayBuffer/Base64。
+            # 那条链路会让整段 MP4 在 Python 与 Chromium 的 CDP 回环连接上
+            # 至少往返一次，生产环境会直接表现为 lo 数百 MB/s。
+            if expect == "video":
+                path = self._try_download_fallback(
+                    selected_src, timeout=self._download_timeout(deadline))
+                if path:
+                    result, rejected = self._finalize_downloaded_media(
+                        path, expect, att, upload_hashes, baseline_sources)
+                    if rejected:
+                        time.sleep(0.1)
+                        continue
+                    log.info("【媒体取回】expect=video via=download bytes=%s", result["size"])
+                    return result
+
             try:
                 data, mime, url = self.extract_bytes(selected_src, expect=expect)
             except Exception:  # noqa: BLE001
@@ -2335,28 +2389,15 @@ class MuseEngine:
                         "via": "blob", "attachment": att.get("tid"),
                         "w": att.get("w"), "h": att.get("h")}
 
-            path = self._download_fallback(selected_src)
+            path = self._try_download_fallback(selected_src, timeout=180)
             if not path:
                 raise MuseGenerationError("已生成但未能取回文件")
-            with open(path, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()
-            if digest in upload_hashes:
-                os.remove(path)
-                log.warning("下载到的文件是本次上传的参考素材，忽略并继续等待")
-                baseline_sources |= {att.get(k) for k in ("src", "vSrc", "iSrc") if att.get(k)}
+            result, rejected = self._finalize_downloaded_media(
+                path, expect, att, upload_hashes, baseline_sources)
+            if rejected:
                 time.sleep(0.1)
                 continue
-            ext = os.path.splitext(path)[1].lower() or ".bin"
-            name = f"{uuid.uuid4().hex}{ext}"
-            dst = os.path.join(self.cfg.media_dir, name)
-            shutil.move(path, dst)
-            kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
-            if expect == "video" and kind != "video":
-                raise MuseGenerationError(f"期望生成视频，但下载成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
-            return {"path": dst, "filename": name, "size": os.path.getsize(dst), "ext": ext, "mime": "",
-                    "kind": kind,
-                    "via": "download", "attachment": att.get("tid"),
-                    "w": att.get("w"), "h": att.get("h")}
+            return result
         raise MuseGenerationError("页面只返回了本次上传的参考素材，未出现新的生成结果")
 
     @staticmethod

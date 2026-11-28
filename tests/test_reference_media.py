@@ -184,3 +184,26 @@ with tempfile.TemporaryDirectory() as home:
     assert Path(res["path"]).read_bytes() == result_bytes
     assert "blob:upload" in seen_baselines[1]
     print("PASS: uploaded reference is never delivered as the generated result")
+
+    # 视频优先走 Chromium 下载，避免调用 extract_bytes 把完整 MP4 经 CDP 转 Base64。
+    direct_media = Path(home, "direct-media")
+    direct_downloads = Path(home, "direct-downloads")
+    direct_media.mkdir()
+    direct_downloads.mkdir()
+    direct = app.MuseEngine(SimpleNamespace(
+        profile_dir=home, media_dir=str(direct_media), download_dir=str(direct_downloads)))
+    downloaded = direct_downloads / "generated.mp4"
+    downloaded.write_bytes(result_bytes)
+    direct.attachments = lambda: []
+    direct._agent_count = lambda: 0
+    direct._send = lambda prompt: "clicked"
+    direct._wait_attachment = lambda *args, **kwargs: {
+        "src": "poster", "vSrc": "blob:download", "hasVideo": True, "tid": "result"}
+    direct._download_fallback = lambda src, timeout=180: str(downloaded)
+    direct.extract_bytes = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("video download-first must not call extract_bytes"))
+    result = direct._generate_attached("x", "video", float("inf"), None, None, set())
+    assert result["via"] == "download"
+    assert Path(result["path"]).read_bytes() == result_bytes
+    assert not downloaded.exists()
+    print("PASS: generated video uses direct download before CDP extraction")

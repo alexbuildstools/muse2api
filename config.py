@@ -101,6 +101,10 @@ class Config:
     # 生成
     image_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_IMAGE_TIMEOUT", "240")))
     video_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_VIDEO_TIMEOUT", "600")))
+    # 视频成品优先通过浏览器下载到本地，避免经 CDP 把完整视频转成 Base64；
+    # 下载按钮没有响应时再回退到原有的 CDP 提取链路。
+    video_download_timeout: int = field(
+        default_factory=lambda: max(5, int(_env("MUSE2API_VIDEO_DOWNLOAD_TIMEOUT", "30"))))
     chat_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_CHAT_TIMEOUT", "300")))
     chat_poll_interval: float = field(
         default_factory=lambda: max(0.05, float(_env("MUSE2API_CHAT_POLL_INTERVAL", "0.12"))))

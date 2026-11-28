@@ -65,6 +65,28 @@ with tempfile.TemporaryDirectory() as home:
     assert not queue
     print("PASS: ten original uploads are skipped before delivering the actual result")
 
+    direct_media = Path(home, "direct-media")
+    direct_downloads = Path(home, "direct-downloads")
+    direct_media.mkdir()
+    direct_downloads.mkdir()
+    direct = MuseEngine(SimpleNamespace(profile_dir=home, media_dir=str(direct_media),
+                                        download_dir=str(direct_downloads)))
+    downloaded = direct_downloads / "generated.mp4"
+    downloaded.write_bytes(b"generated-direct")
+    direct.attachments = lambda: []
+    direct._agent_count = lambda: 0
+    direct._send = lambda prompt: "clicked"
+    direct._wait_attachment = lambda *args, **kwargs: {
+        "src": "poster", "vSrc": "blob:download", "hasVideo": True, "tid": "result"}
+    direct._download_fallback = lambda src, timeout=180: str(downloaded)
+    direct.extract_bytes = lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("video download-first must not call extract_bytes"))
+    result = direct._generate_attached("fixture", "video", float("inf"), None, None, set())
+    assert result["via"] == "download"
+    assert Path(result["path"]).read_bytes() == b"generated-direct"
+    assert not downloaded.exists()
+    print("PASS: generated video uses direct download before CDP extraction")
+
     engine._clear_attachments = lambda: None
     engine._set_input_files = lambda paths: None
     def disconnect(_):
