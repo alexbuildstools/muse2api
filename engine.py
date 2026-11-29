@@ -1995,14 +1995,28 @@ class MuseEngine:
         before = set(os.listdir(directory))
         # ponytail: fail closed when the selected result has no local download;
         # never click an unrelated/global button that can return the upload.
+        self.page.js("""(function(src){
+            var media=[...document.querySelectorAll('img,video')]
+                .find(m=>(m.currentSrc||m.src||'')===src);
+            var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
+            if(node){
+                node.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));
+                node.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+            }
+            return !!node;
+        })(%s)""" % json.dumps(src))
+        time.sleep(0.15)
         clicked = self.page.js("""(function(src){
             var media=[...document.querySelectorAll('img,video')]
                 .find(m=>(m.currentSrc||m.src||'')===src);
             var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
             if(!node) return 'none';
             node=node.closest('[class*="group/widget-presentation"]')||node;
-            var b=[...node.querySelectorAll('button,[role=button]')]
-                .find(x=>/下载|保存|download/i.test(x.getAttribute('aria-label')||''));
+            var b=[...node.querySelectorAll('button,[role=button],a')]
+                .find(x=>x.matches('a[download]') || /下载|保存|download/i.test([
+                    x.getAttribute('aria-label')||'', x.getAttribute('title')||'',
+                    x.getAttribute('data-testid')||'', x.innerText||''
+                ].join(' ')));
             if(!b) return 'none';
             b.click();return 'ok';
         })(%s)""" % json.dumps(src))
@@ -2363,6 +2377,8 @@ class MuseEngine:
                         continue
                     log.info("【媒体取回】expect=video via=download bytes=%s", result["size"])
                     return result
+                log.warning("【媒体取回】expect=video direct_download=miss fallback=cdp src=%s",
+                            selected_src[:100])
 
             try:
                 data, mime, url = self.extract_bytes(selected_src, expect=expect)
@@ -2384,6 +2400,7 @@ class MuseEngine:
                 kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
                 if expect == "video" and kind != "video":
                     raise MuseGenerationError(f"期望生成视频，但提取成品类型为图片 ({ext})，拒绝以图片冒充视频交付")
+                log.info("【媒体取回】expect=%s via=blob bytes=%s", expect, len(data))
                 return {"path": dst, "filename": name, "size": len(data), "ext": ext, "mime": mime,
                         "kind": kind,
                         "via": "blob", "attachment": att.get("tid"),

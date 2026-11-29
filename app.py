@@ -1388,8 +1388,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image,
                                       **engine_kwargs)
-                log.info("【生成】kind=%s account=%s 成功取回文件 filename=%s bytes=%s",
-                         kind, cur_acc.get("id"), res.get("filename"), res.get("size"))
+                log.info("【生成】kind=%s account=%s 成功取回文件 filename=%s bytes=%s via=%s",
+                         kind, cur_acc.get("id"), res.get("filename"), res.get("size"),
+                         res.get("via", "unknown"))
                 store.mark(cur_acc["id"], True, "")
                 _sync_cookies(cur_acc["id"])
                 return res, cur_acc["id"]
