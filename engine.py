@@ -2011,6 +2011,16 @@ class MuseEngine:
                 .find(m=>(m.currentSrc||m.src||'')===src);
             var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
             if(!node) return 'none';
+            // Muse 视频通常只有 blob: 地址，页面上的悬浮下载按钮并不稳定。
+            // 直接在 Chromium 内创建 download 链接，文件仍由浏览器落盘，
+            // 不会把视频字节经 Runtime.evaluate/CDP 回传给 Python。
+            if(/^blob:/i.test(src)){
+                var a=document.createElement('a');
+                a.href=src; a.download='muse-generated-video.mp4';
+                a.style.display='none'; document.body.appendChild(a); a.click();
+                setTimeout(function(){a.remove();},1000);
+                return 'anchor';
+            }
             node=node.closest('[class*="group/widget-presentation"]')||node;
             var b=[...node.querySelectorAll('button,[role=button],a')]
                 .find(x=>x.matches('a[download]') || /下载|保存|download/i.test([
