@@ -1154,6 +1154,197 @@ class MuseEngine:
                                 'windowsVirtualKeyCode': 27, 'nativeVirtualKeyCode': 27})
             time.sleep(0.1)  # Let the UI finish closing before the next interaction.
 
+    _RESET_DATA_CONTROL_JS = r"""(() => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const labels = new Set(['Data controls', '数据控制', '資料控制']);
+        const value = e => (e.getAttribute('aria-label') || e.innerText || e.textContent || '')
+            .replace(/\s+/g, ' ').trim();
+        const nodes = [...document.querySelectorAll(
+            'button,[role=button],[role=tab],a,div,span')]
+            .filter(visible);
+        const node = nodes.find(e => labels.has(value(e)));
+        if (!node) return null;
+        const r = node.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2)});
+    })()"""
+
+    _RESET_MUSE_BUTTON_JS = r"""(() => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const value = e => (e.getAttribute('aria-label') || e.innerText || e.textContent || '')
+            .replace(/\s+/g, ' ').trim();
+        const agent = text => {
+            let m = text.match(/^Reset\s+(.+)$/i);
+            if (m) return m[1].trim();
+            m = text.match(/^重置\s*(.+)$/);
+            if (m) return m[1].trim();
+            m = text.match(/^重設\s*(.+)$/);
+            return m ? m[1].trim() : '';
+        };
+        const node = [...document.querySelectorAll('button,[role=button],a,div,span')]
+            .filter(visible).map(e => ({e, text:value(e)}))
+            .find(item => agent(item.text));
+        if (!node) return null;
+        const r = node.e.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2),
+            agentName:agent(node.text)});
+    })()"""
+
+    _RESET_CONFIRM_INPUT_JS = r"""(() => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const hint = e => [e.getAttribute('placeholder') || '', e.getAttribute('aria-label') || '']
+            .join(' ').toLowerCase();
+        const inputs = [...document.querySelectorAll(
+            '[role=dialog] input, [aria-modal=true] input, input')]
+            .filter(e => visible(e) && e.type !== 'hidden');
+        const node = inputs.find(e => /agent name|智能体名称|智能體名稱/.test(hint(e))) || inputs[0];
+        if (!node) return null;
+        const roots = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+            .filter(visible);
+        const text = roots.length ? roots[roots.length - 1].innerText || '' : '';
+        let m = text.match(/^Reset\s+([^\n]+)$/im);
+        if (!m) m = text.match(/^重置\s*([^\n]+)$/m);
+        if (!m) m = text.match(/^重設\s*([^\n]+)$/m);
+        const r = node.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2),
+            value:node.value || '', agentName:m ? m[1].trim() : ''});
+    })()"""
+
+    _RESET_CONFIRM_BUTTON_JS = r"""(() => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const labels = new Set(['Reset', '重置', '重設']);
+        const value = e => (e.getAttribute('aria-label') || e.innerText || e.textContent || '')
+            .replace(/\s+/g, ' ').trim();
+        const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+            .filter(visible);
+        const roots = dialogs.length ? dialogs.slice(-1) : [document];
+        const node = roots.flatMap(root => [...root.querySelectorAll(
+            'button,[role=button],input[type=submit]')]).find(e =>
+            visible(e) && labels.has(value(e)));
+        if (!node) return null;
+        const r = node.getBoundingClientRect();
+        return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2),
+            disabled:!!node.disabled || node.getAttribute('aria-disabled') === 'true'});
+    })()"""
+
+    _RESET_STATUS_JS = r"""(() => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+            .filter(visible).map(e => e.innerText || '').join('\n');
+        const body = document.body ? (document.body.innerText || '') : '';
+        const text = (dialogs + '\n' + body).replace(/\s+/g, ' ').trim();
+        return JSON.stringify({
+            resetting: /\bresetting\b|正在重置|正在重設/i.test(text),
+            failed: /reset failed|重置失败|重設失敗|something went wrong/i.test(text),
+            dialog: [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+                .some(visible),
+            composer: !!document.querySelector('textarea'),
+            path: location.pathname || '',
+            text: text.slice(-500)
+        });
+    })()"""
+
+    def _reset_click(self, expr: str, error: str, deadline: float):
+        while time.monotonic() < deadline:
+            try:
+                raw = self.page.js(expr)
+                if raw:
+                    point = json.loads(raw)
+                    if point.get('disabled'):
+                        time.sleep(0.1)
+                        continue
+                    self._click_point(point['x'], point['y'])
+                    return point
+            except (TypeError, ValueError, KeyError):
+                pass
+            time.sleep(0.15)
+        raise MuseGenerationError(error)
+
+    def _replace_focused_text(self, value: str):
+        for typ in ('keyDown', 'keyUp'):
+            self.page.send('Input.dispatchKeyEvent', {
+                'type': typ, 'key': 'a', 'code': 'KeyA',
+                'windowsVirtualKeyCode': 65, 'nativeVirtualKeyCode': 65,
+                'modifiers': 2,
+            })
+        self.page.send('Input.dispatchKeyEvent', {
+            'type': 'keyDown', 'key': 'Backspace', 'code': 'Backspace',
+            'windowsVirtualKeyCode': 8, 'nativeVirtualKeyCode': 8,
+        })
+        self.page.send('Input.dispatchKeyEvent', {
+            'type': 'keyUp', 'key': 'Backspace', 'code': 'Backspace',
+            'windowsVirtualKeyCode': 8, 'nativeVirtualKeyCode': 8,
+        })
+        self.page.send('Input.insertText', {'text': value})
+
+    def reset_muse(self, agent_name: str | None = None, timeout: float | None = None,
+                   stop_event=None):
+        """通过 Muse 网页的 Data controls 执行一次完整的 Reset Muse。
+
+        这是破坏性操作，只在调用方已经取得浏览器/账号租约后执行。任何
+        找不到入口、确认框、重置失败或超时都会抛错，阻止后续提示词发送。
+        """
+        if not self.page:
+            raise MuseGenerationError('重置 Muse 失败：浏览器页面未就绪')
+        deadline = time.monotonic() + max(1.0, float(timeout or 180.0))
+
+        self._log_page_snapshot('before-reset-muse')
+        self._reset_click(self._QUOTA_SETTINGS_JS, '找不到 Muse 设置入口', deadline)
+        try:
+            self._reset_click(self._QUOTA_MENU_JS, '设置菜单未出现可识别的设置项', deadline)
+        except MuseGenerationError:
+            # 某些版本点击设置入口会直接打开设置对话框，不再显示二级菜单。
+            if not self.page.js(self._RESET_DATA_CONTROL_JS):
+                raise
+        self._reset_click(self._RESET_DATA_CONTROL_JS, '找不到“数据控制”设置项', deadline)
+        reset_entry = self._reset_click(self._RESET_MUSE_BUTTON_JS,
+                                        '找不到“重置 Muse”入口', deadline)
+        point = self._reset_click(self._RESET_CONFIRM_INPUT_JS,
+                                  '重置确认框未出现智能体名称输入框', deadline)
+        name = (agent_name or reset_entry.get('agentName') or point.get('agentName') or '').strip()
+        if not name:
+            raise MuseGenerationError('重置 Muse 失败：未能从页面识别智能体名称')
+        self._click_point(point['x'], point['y'])
+        self._replace_focused_text(name)
+        self._reset_click(self._RESET_CONFIRM_BUTTON_JS,
+                          '重置确认框未出现可用的“重置”按钮', deadline)
+
+        saw_progress = False
+        stable_since = None
+        clicked_at = time.monotonic()
+        while time.monotonic() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                raise MuseGenerationError('任务已被回收，停止重置 Muse')
+            try:
+                state = json.loads(self.page.js(self._RESET_STATUS_JS) or '{}')
+            except (TypeError, ValueError):
+                state = {}
+            if state.get('failed'):
+                raise MuseGenerationError('Muse 数据重置失败')
+            if state.get('resetting'):
+                saw_progress = True
+                stable_since = None
+            elif not state.get('dialog') and (saw_progress or (
+                    state.get('composer') and time.monotonic() - clicked_at >= 2.0)):
+                if stable_since is None:
+                    stable_since = time.monotonic()
+                if time.monotonic() - stable_since >= 1.0:
+                    if not state.get('composer'):
+                        self.page.send('Page.navigate', {'url': 'https://muse.ai/thread/new'})
+                    ready = self._wait_ws_ready(
+                        self.page, timeout=min(12.0, max(0.1, deadline - time.monotonic())))
+                    if not ready:
+                        raise MuseGenerationError('Muse 重置完成后聊天页面未就绪，已停止视频生成')
+                    self._log_page_snapshot('after-reset-muse')
+                    log.info('【引擎】Muse 数据重置完成 account=%s', self.current_acc_id or '')
+                    return
+            time.sleep(0.25)
+        raise MuseGenerationError('Muse 数据重置超时，已停止视频生成')
+
     def _read_invite(self) -> dict:
         """Read the invite code and remaining invite count from Muse's invite panel."""
         last_error = '邀请面板未返回有效数据'
@@ -2325,6 +2516,13 @@ class MuseEngine:
         self.reset_thread(for_chat=False)
         if stop_event is not None and stop_event.is_set():
             raise MuseGenerationError("任务已被回收")
+        if expect == 'video':
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MuseGenerationError("任务总等待时限已到，停止重置 Muse")
+            self.reset_muse(timeout=remaining, stop_event=stop_event)
+            if stop_event is not None and stop_event.is_set():
+                raise MuseGenerationError("任务已被回收")
         self._scroll_bottom()
         refs = list(reference_images or ([] if not reference_image else [reference_image]))
         upload = self._attach_images(refs) if refs else None
