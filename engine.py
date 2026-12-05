@@ -1215,20 +1215,55 @@ class MuseEngine:
     _RESET_CONFIRM_BUTTON_JS = r"""(() => {
         const visible = e => e && e.getClientRects().length > 0
             && getComputedStyle(e).visibility !== 'hidden';
-        const labels = new Set(['Reset', '重置', '重設']);
-        const value = e => (e.getAttribute('aria-label') || e.innerText || e.textContent || '')
-            .replace(/\s+/g, ' ').trim();
+        const normalize = value => (value || '').replace(/\s+/g, ' ').trim();
+        const values = e => [e.getAttribute('aria-label'), e.getAttribute('title'),
+            e.innerText, e.textContent].map(normalize).filter(Boolean);
+        const isReset = value => /^(?:reset|重置|重設)(?:\s+muse)?$/i.test(value);
         const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
             .filter(visible);
-        const roots = dialogs.length ? dialogs.slice(-1) : [document];
-        const node = roots.flatMap(root => [...root.querySelectorAll(
-            'button,[role=button],input[type=submit]')]).find(e =>
-            visible(e) && labels.has(value(e)));
+        const dialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+        const collect = root => [...root.querySelectorAll(
+            'button,[role=button],input[type=submit]')]
+            .filter(visible)
+            .map((e, index) => {
+                const labels = values(e);
+                const exact = labels.some(isReset);
+                const enabled = !e.disabled && e.getAttribute('aria-disabled') !== 'true';
+                return {e, labels, index, score:(exact ? 100 : 0) + (enabled ? 10 : 0)};
+            })
+            .filter(item => item.labels.some(isReset))
+            .sort((a, b) => b.score - a.score || b.index - a.index);
+        let candidates = collect(dialog || document);
+        // Some Muse builds render the confirmation surface as a portal without
+        // role=dialog. If the scoped search is empty, inspect the full visible
+        // document and still prefer an enabled exact reset label.
+        if (!candidates.length && dialog) candidates = collect(document);
+        const node = candidates[0];
         if (!node) return null;
-        const r = node.getBoundingClientRect();
+        const r = node.e.getBoundingClientRect();
         return JSON.stringify({x:Math.round(r.left+r.width/2), y:Math.round(r.top+r.height/2),
-            disabled:!!node.disabled || node.getAttribute('aria-disabled') === 'true'});
+            disabled:!!node.e.disabled || node.e.getAttribute('aria-disabled') === 'true',
+            labels:node.labels});
     })()"""
+
+    _RESET_SET_INPUT_JS = r"""((name) => {
+        const visible = e => e && e.getClientRects().length > 0
+            && getComputedStyle(e).visibility !== 'hidden';
+        const hint = e => [e.getAttribute('placeholder') || '', e.getAttribute('aria-label') || '']
+            .join(' ').toLowerCase();
+        const inputs = [...document.querySelectorAll(
+            '[role=dialog] input, [aria-modal=true] input, input')]
+            .filter(e => visible(e) && e.type !== 'hidden');
+        const node = inputs.find(e => /agent name|智能体名称|智能體名稱/.test(hint(e))) || inputs[0];
+        if (!node) return false;
+        node.focus();
+        const setter = Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype, 'value').set;
+        setter.call(node, name);
+        node.dispatchEvent(new Event('input', {bubbles:true}));
+        node.dispatchEvent(new Event('change', {bubbles:true}));
+        return node.value === name;
+    })(%s)"""
 
     _RESET_STATUS_JS = r"""(() => {
         const visible = e => e && e.getClientRects().length > 0
@@ -1309,7 +1344,12 @@ class MuseEngine:
         if not name:
             raise MuseGenerationError('重置 Muse 失败：未能从页面识别智能体名称')
         self._click_point(point['x'], point['y'])
-        self._replace_focused_text(name)
+        try:
+            synced = bool(self.page.js(self._RESET_SET_INPUT_JS % json.dumps(name)))
+        except Exception:
+            synced = False
+        if not synced:
+            self._replace_focused_text(name)
         self._reset_click(self._RESET_CONFIRM_BUTTON_JS,
                           '重置确认框未出现可用的“重置”按钮', deadline)
 
