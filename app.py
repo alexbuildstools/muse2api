@@ -755,6 +755,10 @@ class AccountPatch(BaseModel):
     proxy: AccountProxy | None = None
 
 
+class AdminSettingsPatch(BaseModel):
+    reset_before_video: bool | None = None
+
+
 class InvitePatch(BaseModel):
     invite_code: str | None = None
     invite_left: int | None = Field(default=None, ge=0)
@@ -2185,9 +2189,23 @@ def admin_status(_=Depends(auth)):
         "config": {"site": CFG.site_url, "cdp_port": CFG.cdp_port,
                    "image_timeout": CFG.image_timeout,
                    "video_timeout": CFG.video_timeout,
+                   "reset_before_video": CFG.reset_before_video,
                    "host": CFG.host, "port": CFG.port,
                    "public_base": base},
     }
+
+
+@app.get("/admin/settings")
+def admin_settings(_=Depends(auth)):
+    return {"reset_before_video": bool(CFG.reset_before_video)}
+
+
+@app.patch("/admin/settings")
+def update_admin_settings(req: AdminSettingsPatch, _=Depends(auth)):
+    if req.reset_before_video is not None:
+        CFG.reset_before_video = bool(req.reset_before_video)
+        _persist_env("MUSE2API_RESET_BEFORE_VIDEO", "1" if CFG.reset_before_video else "0")
+    return {"ok": True, "reset_before_video": bool(CFG.reset_before_video)}
 
 
 # ------------------------- 管理：账号池 -------------------------

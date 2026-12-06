@@ -2556,7 +2556,7 @@ class MuseEngine:
         self.reset_thread(for_chat=False)
         if stop_event is not None and stop_event.is_set():
             raise MuseGenerationError("任务已被回收")
-        if expect == 'video':
+        if expect == 'video' and getattr(self.cfg, 'reset_before_video', False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise MuseGenerationError("任务总等待时限已到，停止重置 Muse")
