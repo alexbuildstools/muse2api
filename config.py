@@ -101,9 +101,6 @@ class Config:
     # 生成
     image_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_IMAGE_TIMEOUT", "240")))
     video_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_VIDEO_TIMEOUT", "600")))
-    # 视频生成前是否自动执行一次 Muse 数据重置；这是破坏性操作，默认关闭。
-    reset_before_video: bool = field(
-        default_factory=lambda: _env("MUSE2API_RESET_BEFORE_VIDEO", "0").strip() != "0")
     # 视频成品优先通过浏览器下载到本地，避免经 CDP 把完整视频转成 Base64；
     # 下载按钮没有响应时再回退到原有的 CDP 提取链路。
     video_download_timeout: int = field(
