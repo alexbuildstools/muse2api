@@ -1,6 +1,6 @@
 # Muse2API 服务器迁移
 
-这套流程用于把当前运行中的 Muse2API 迁移到新的 Ubuntu VPS。备份包包含代码、Git 元数据、账号 Cookie、任务记录、`.env`、systemd 服务和网络监控配置。`data/media` 如果是外挂磁盘软连接，只会备份软连接本身，不会自动复制外挂磁盘里的全部媒体文件。
+这套流程用于把当前运行中的 Muse2API 迁移到新的 VPS。Rocky Linux 8 和 Ubuntu/Debian 均可使用。默认直接把媒体保存到系统盘的 `data/media`，不要求 `/mnt` 外挂盘；如果 `data/media` 是外挂磁盘软连接，只会备份软连接本身，不会自动复制外挂磁盘里的全部媒体文件。
 
 备份包包含敏感信息，尤其是 `data/accounts.json`、`.env` 和可能的媒体文件。只通过安全的服务器间传输，不要上传到公开网盘或提交到 Git。
 
@@ -26,7 +26,7 @@ sudo bash deploy/backup-muse2api.sh
 sudo bash deploy/backup-muse2api.sh --no-media
 ```
 
-如果媒体目录使用外挂盘软连接，建议另外备份外挂盘内容：
+如果媒体目录使用外挂盘软连接，才需要另外备份外挂盘内容：
 
 ```bash
 sudo tar -C /mnt/mydisk -czf /var/backups/muse2api/muse2api-media-时间.tar.gz muse2api-media
@@ -58,13 +58,28 @@ scp root@旧服务器IP:/var/backups/muse2api/muse2api-backup-时间.tar.gz.sha2
 
 ## 三、新 VPS 准备环境
 
-以 Ubuntu 24.04 为例：
+Ubuntu / Debian：
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
   ca-certificates curl dnsutils python3 python3-pip python3-venv \
   chromium fonts-wqy-zenhei
+```
+
+Rocky Linux 8：
+
+```bash
+dnf -y update
+dnf install -y epel-release
+dnf install -y ca-certificates curl dnsutils git python3.12 python3.12-pip \
+  python3.12-devel chromium nginx firewalld
+```
+
+Rocky 8 的 Chromium 通常位于 `/usr/bin/chromium-browser`，请在 `.env` 设置：
+
+```dotenv
+MUSE2API_CHROMIUM=/usr/bin/chromium-browser
 ```
 
 配置 DNS。宝塔环境可以在“Linux 工具箱 → DNS 设置”填写：
@@ -80,29 +95,19 @@ sudo apt-get install -y \
 resolvectl status
 ```
 
-新 VPS 需要先挂载媒体盘，并保持目录一致：
+默认不需要挂载媒体盘，服务直接使用：
 
 ```text
-/mnt/mydisk/muse2api-media
+/home/muse2api/data/media
 ```
 
-更新脚本会在每次拉取代码后自动保持：
-
-```text
-/home/muse2api/data/media -> /mnt/mydisk/muse2api-media
-```
-
-如果媒体盘未挂载，更新脚本会主动停止，避免误把媒体写入系统盘。
-
-如果旧的 `/home/muse2api/data/media` 里已经有数据，先执行一次迁移：
+更新脚本默认也使用这个本地目录，不会检查 `/mnt`。只有需要外挂盘时，才设置：
 
 ```bash
-sudo apt-get install -y rsync
-cd /home/muse2api
-sudo bash deploy/migrate-media-to-disk.sh
+export MUSE2API_MEDIA_TARGET=/mnt/mydisk/muse2api-media
+export MUSE2API_MEDIA_MOUNTPOINT=/mnt/mydisk
+bash deploy/migrate-media-to-disk.sh
 ```
-
-脚本会先复制并校验数据，然后把旧目录改名为 `media.pre-migration-时间`，最后创建软连接。确认服务正常后，再手动删除旧目录。
 
 ## 四、恢复应用
 
@@ -135,7 +140,7 @@ sudo bash /tmp/muse2api-restore/app/deploy/restore-muse2api.sh \
 1. 恢复代码和 `data/`；
 2. 恢复 `.env`、账号 Cookie、任务记录和 Git 仓库；
 3. 如备份时指定 `--include-profiles`，恢复浏览器 profile；
-4. 创建 `/home/muse2api/.venv`；
+4. 使用服务器对应的 Python 创建 `/home/muse2api/.venv`；Rocky 8 使用 `python3.12 -m venv .venv`；
 5. 安装 Python 依赖；
 6. 恢复 systemd 服务；
 7. 启动 `muse2api-python.service`；

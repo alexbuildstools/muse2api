@@ -7,8 +7,10 @@ BRANCH="${MUSE2API_BRANCH:-main}"
 SERVICE="${MUSE2API_SERVICE:-muse2api-python.service}"
 HEALTH_URL="${MUSE2API_HEALTH_URL:-http://127.0.0.1:18610/healthz}"
 MEDIA_LINK="${MUSE2API_MEDIA_LINK:-$APP_DIR/data/media}"
-MEDIA_TARGET="${MUSE2API_MEDIA_TARGET:-/mnt/mydisk/muse2api-media}"
-MEDIA_MOUNTPOINT="${MUSE2API_MEDIA_MOUNTPOINT:-/mnt/mydisk}"
+# 默认直接使用系统盘上的 data/media。只有显式设置 MEDIA_TARGET 时，才启用
+# 外挂盘软连接和挂载点保护。
+MEDIA_TARGET="${MUSE2API_MEDIA_TARGET:-}"
+MEDIA_MOUNTPOINT="${MUSE2API_MEDIA_MOUNTPOINT:-}"
 UPDATE_SCRIPT_PATH="${MUSE2API_UPDATE_SCRIPT_PATH:-/root/update_muse2api.sh}"
 AUTO_SYNC_UPDATE_SCRIPT="${MUSE2API_AUTO_SYNC_UPDATE_SCRIPT:-1}"
 SYNC_CONNECTIVITY_MONITOR="${MUSE2API_SYNC_CONNECTIVITY_MONITOR:-1}"
@@ -27,6 +29,11 @@ sync_connectivity_monitor() {
 }
 
 require_media_disk() {
+  [[ -n "$MEDIA_TARGET" ]] || return 0
+  if [[ -z "$MEDIA_MOUNTPOINT" ]]; then
+    echo "错误：已设置 MUSE2API_MEDIA_TARGET，但未设置 MUSE2API_MEDIA_MOUNTPOINT" >&2
+    return 1
+  fi
   command -v mountpoint >/dev/null 2>&1 || {
     echo "错误：系统缺少 mountpoint 命令，无法确认媒体盘是否挂载" >&2
     return 1
@@ -43,6 +50,17 @@ require_media_disk() {
 }
 
 ensure_media_link() {
+  if [[ -z "$MEDIA_TARGET" ]]; then
+    if [[ -L "$MEDIA_LINK" ]]; then
+      echo "错误：$MEDIA_LINK 仍是外挂盘软连接：$(readlink "$MEDIA_LINK")" >&2
+      echo "当前服务器未配置 MUSE2API_MEDIA_TARGET；请先确认并移除旧软连接。" >&2
+      return 1
+    fi
+    mkdir -p "$MEDIA_LINK"
+    log "使用系统盘媒体目录：$MEDIA_LINK"
+    return 0
+  fi
+
   require_media_disk
   mkdir -p "$(dirname "$MEDIA_LINK")"
 
@@ -83,11 +101,11 @@ restore_media_link_on_exit() {
   exit "$exit_code"
 }
 
-require_media_disk
-trap restore_media_link_on_exit EXIT
-
 cd "$APP_DIR"
 [[ -d .git ]] || { echo "错误：$APP_DIR 不是 Git 仓库" >&2; exit 1; }
+
+ensure_media_link
+trap restore_media_link_on_exit EXIT
 
 if [[ -n "$(git status --porcelain --untracked-files=no -- . ':(exclude)data/media')" ]]; then
   echo "错误：服务器存在已修改的受 Git 管理文件，已停止更新：" >&2

@@ -3,8 +3,8 @@ set -Eeuo pipefail
 
 APP_DIR="${MUSE2API_APP_DIR:-/home/muse2api}"
 MEDIA_SOURCE="${MUSE2API_MEDIA_LINK:-$APP_DIR/data/media}"
-MEDIA_TARGET="${MUSE2API_MEDIA_TARGET:-/mnt/mydisk/muse2api-media}"
-MEDIA_MOUNTPOINT="${MUSE2API_MEDIA_MOUNTPOINT:-/mnt/mydisk}"
+MEDIA_TARGET="${MUSE2API_MEDIA_TARGET:-}"
+MEDIA_MOUNTPOINT="${MUSE2API_MEDIA_MOUNTPOINT:-}"
 ALLOW_MERGE=0
 
 usage() {
@@ -16,6 +16,11 @@ usage() {
 默认行为：
   目标目录必须为空，避免覆盖媒体盘中已有文件。
   --merge 允许把旧目录内容合并到目标目录，目标中同名文件可能被覆盖。
+
+说明：
+  当前服务器没有外挂盘时不要运行此脚本，程序会直接使用 data/media。
+  使用外挂盘时必须显式设置 MUSE2API_MEDIA_TARGET 和
+  MUSE2API_MEDIA_MOUNTPOINT。
 EOF
 }
 
@@ -32,8 +37,13 @@ if [[ $EUID -ne 0 ]]; then
   exit 2
 fi
 if ! command -v rsync >/dev/null 2>&1; then
-  echo "缺少 rsync，请先安装：sudo apt-get install -y rsync" >&2
+  echo "缺少 rsync，请先安装：dnf install -y rsync 或 apt-get install -y rsync" >&2
   exit 1
+fi
+if [[ -z "$MEDIA_TARGET" || -z "$MEDIA_MOUNTPOINT" ]]; then
+  echo "未配置外挂盘目标；当前应直接使用系统盘目录：$MEDIA_SOURCE" >&2
+  echo "如确实要迁移到外挂盘，请设置 MUSE2API_MEDIA_TARGET 和 MUSE2API_MEDIA_MOUNTPOINT。" >&2
+  exit 2
 fi
 if ! mountpoint -q "$MEDIA_MOUNTPOINT"; then
   echo "媒体盘未挂载：$MEDIA_MOUNTPOINT" >&2

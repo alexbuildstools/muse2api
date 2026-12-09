@@ -104,27 +104,43 @@ Upload one product photo and get talking-head sales videos, story-style ad short
 
 ---
 
-### 方式二：裸机 / VPS 部署（Ubuntu / Debian）
+### 方式二：裸机 / VPS 部署（Ubuntu / Debian / Rocky Linux 8）
 
 1. **安装系统依赖与 Chromium**：
+
+   Ubuntu / Debian：
    ```bash
    sudo apt-get update
    sudo apt-get install -y chromium fonts-wqy-zenhei python3 python3-pip python3-venv
    ```
 
+   Rocky Linux 8：
+   ```bash
+   dnf -y update
+   dnf install -y epel-release
+   dnf install -y git curl ca-certificates python3.12 python3.12-pip \
+     python3.12-devel chromium nginx firewalld
+   ```
+
+   Rocky 8 的 Chromium 可执行文件通常是 `/usr/bin/chromium-browser`；写入 `.env`：
+   ```dotenv
+   MUSE2API_CHROMIUM=/usr/bin/chromium-browser
+   ```
+
 2. **配置 Python 虚拟环境**：
    ```bash
-   cd /opt/muse2api
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -r requirements.txt
+   cd /home/muse2api
+   python3.12 -m venv .venv
+   .venv/bin/python -m pip install --upgrade pip setuptools wheel
+   .venv/bin/python -m pip install -r requirements.txt
    ```
 
 3. **配置 systemd 服务**：
    ```bash
-   sudo cp deploy/muse2api.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now muse2api
+   install -m 0644 deploy/muse2api-python.service.example \
+     /etc/systemd/system/muse2api-python.service
+   systemctl daemon-reload
+   systemctl enable --now muse2api-python.service
    ```
 
    如果使用 `/home/muse2api/.venv` 的 Python 部署模板，则安装
@@ -169,7 +185,9 @@ Upload one product photo and get talking-head sales videos, story-style ad short
    sudo journalctl -u muse2api-daily-restart.service -n 50 --no-pager
    ```
 
-服务器迁移请参阅：[docs/MIGRATE.md](docs/MIGRATE.md)。备份脚本会包含账号 Cookie、任务数据和 `.env`，生成的压缩包只能安全传输，不能提交到 Git。
+服务器迁移请参阅：[docs/MIGRATE.md](docs/MIGRATE.md)。默认使用系统盘上的
+`/home/muse2api/data/media`，不要求 `/mnt` 外挂盘；只有显式设置
+`MUSE2API_MEDIA_TARGET` 时才启用外挂盘软连接保护。备份脚本会包含账号 Cookie、任务数据和 `.env`，生成的压缩包只能安全传输，不能提交到 Git。
 
 ---
 
