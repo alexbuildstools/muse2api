@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory(prefix="muse-video-prime-") as home:
     assert "blob:poster" in page.calls[0]
     assert "m.currentSrc" in page.calls[0]
     assert "media.click()" in page.calls[0]
+    assert "data-hatch-media-owner" in engine._ATT_JS
+    assert "avatar-layer" in engine._ATT_JS
+    assert "if(card) addEl(card, 'agent-video')" in engine._ATT_JS
 
     engine._prime_video_attachment({"pendingVideo": False, "src": "blob:poster"})
     assert len(page.calls) == 1
