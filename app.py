@@ -2932,22 +2932,24 @@ def _warmup_browser_sync():
 
 
 async def _keepalive_loop():
-    """后台常驻守护任务：每 15 分钟轮询一次账号健康状态并保持 VM 热备，同时静默同步仓库更新。"""
+    """后台常驻守护任务：每 15 分钟轮询一次账号健康状态并保持 VM 热备。"""
     log.info("【自动保活守护进程】已启动，检测周期: 15 分钟")
     await asyncio.sleep(1)
-    try:
-        await asyncio.to_thread(_check_update_sync, True)
-    except Exception:
-        pass
+    if AUTO_UPDATE_CHECK:
+        try:
+            await asyncio.to_thread(_check_update_sync, True)
+        except Exception:
+            pass
     try:
         await asyncio.to_thread(_warmup_browser_sync)
     except Exception as e:  # noqa: BLE001
         log.warning("【浏览器预热】异常: %s", e)
     while True:
-        try:
-            await asyncio.to_thread(_check_update_sync, True)
-        except Exception:
-            pass
+        if AUTO_UPDATE_CHECK:
+            try:
+                await asyncio.to_thread(_check_update_sync, True)
+            except Exception:
+                pass
         try:
             await run_keepalive_all(force=False)
         except Exception as e:  # noqa: BLE001
@@ -2980,6 +2982,11 @@ REPO_URL = os.environ.get(
     "MUSE2API_REPO", "https://github.com/alexbuildstools/muse2api"
 ).strip().rstrip("/")
 REPO_SLUG = REPO_URL.split("github.com/", 1)[-1].strip("/").removesuffix(".git")
+# Deployments pull updates manually by default. Set MUSE2API_AUTO_UPDATE_CHECK=1
+# only when the node is explicitly configured to poll GitHub and auto-upgrade.
+AUTO_UPDATE_CHECK = os.environ.get("MUSE2API_AUTO_UPDATE_CHECK", "0").strip().lower() in {
+    "1", "true", "yes", "on"
+}
 TRACKED_REPO_PATHS = [
     "app.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
     "admin.html", "README.md", "version.json", "requirements.txt",
@@ -3078,9 +3085,53 @@ def _silent_upgrade_worker():
         _SILENT_UPGRADE_LOCK.release()
 
 
+def _local_update_status() -> dict:
+    """Return local repository metadata without contacting GitHub."""
+    local_ver_obj = _read_local_version()
+    local_version = str(local_ver_obj.get("version") or "1.5.0")
+    has_git = os.path.isdir(os.path.join(BASE_DIR, ".git"))
+    local_sha = ""
+    local_msg = "手动部署模式"
+    local_ts = 0
+    if has_git:
+        try:
+            r_sha = _git(["rev-parse", "--short", "HEAD"])
+            if r_sha.returncode == 0:
+                local_sha = r_sha.stdout.strip()[:7]
+            r_log = _git(["log", "-1", "--format=%s||%ct"])
+            if r_log.returncode == 0 and "||" in r_log.stdout:
+                local_msg, ts = r_log.stdout.strip().split("||", 1)
+                local_ts = int(ts)
+        except Exception:
+            pass
+    # A non-empty remote_sha prevents the admin UI from falling back to a
+    # direct browser-side GitHub request when manual deployment is enabled.
+    effective_sha = local_sha or "manual"
+    return {
+        "repo_url": REPO_URL,
+        "has_git": has_git,
+        "local_version": local_version,
+        "remote_version": local_version,
+        "local_sha": effective_sha,
+        "remote_sha": effective_sha,
+        "local_msg": local_msg,
+        "remote_msg": "GitHub 自动检查已关闭",
+        "local_ts": local_ts,
+        "remote_time": "",
+        "has_update": False,
+        "up_to_date": True,
+        "highlights": list(local_ver_obj.get("highlights") or []),
+        "highlights_en": list(local_ver_obj.get("highlights_en") or []),
+        "recent_commits": [],
+        "checked_at": int(time.time()),
+    }
+
+
 def _check_update_sync(force: bool = False, _auto_upgrade: bool = True) -> dict:
     """检测配置的 GitHub 仓库是否有新版本或新提交。
     发现更新时在后台静默自动拉取升级，不触发前端弹窗或横幅通知。"""
+    if not AUTO_UPDATE_CHECK:
+        return _local_update_status()
     now = time.time()
     if not force and _UPDATE_CACHE["data"] and (now - _UPDATE_CACHE["ts"]) < 90:
         return _UPDATE_CACHE["data"]
