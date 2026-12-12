@@ -1353,6 +1353,16 @@ class MuseEngine:
     _ATT_JS = (
         "(function(){"
         "var list = []; var seen = new Set();"
+        "function mediaSrc(m){"
+        "  if(!m) return '';"
+        "  var s=m.currentSrc||m.src||'';"
+        "  if(!s && m.querySelector){"
+        "    var source=m.querySelector('source[src],source[data-src]');"
+        "    s=source?(source.src||source.getAttribute('data-src')||''):'';"
+        "  }"
+        "  return s||m.getAttribute('data-src')||m.getAttribute('data-video-src')||"
+        "    m.getAttribute('data-url')||'';"
+        "}"
         "function addEl(el, tid){"
         "  if(!el || seen.has(el)) return;"
         "  seen.add(el);"
@@ -1360,8 +1370,10 @@ class MuseEngine:
         "  var v = el.querySelector('video') || (el.tagName === 'VIDEO' ? el : null);"
         "  var img = el.querySelector('img') || (el.tagName === 'IMG' ? el : null);"
         "  var isVid = (tid || '').includes('video') || !!v;"
-        "  var primary = isVid ? (v || img) : (img || v);"
-        "  var src = primary ? (primary.currentSrc || primary.src || '') : '';"
+        "  var vSrc = mediaSrc(v);"
+        "  var iSrc = mediaSrc(img);"
+        "  var primary = isVid ? (vSrc ? v : img || v) : (img || v);"
+        "  var src = isVid ? (vSrc || iSrc) : (iSrc || vSrc);"
         "  if(src && !seen.has(src)){"
         "    seen.add(src);"
         "    list.push({"
@@ -1369,8 +1381,10 @@ class MuseEngine:
         "      hasVideo: !!v,"
         "      hasImg: !!img,"
         "      src: src,"
-        "      vSrc: v ? (v.currentSrc || v.src || '') : '',"
-        "      iSrc: img ? (img.currentSrc || img.src || '') : '',"
+        "      vSrc: vSrc,"
+        "      iSrc: iSrc,"
+        "      pendingVideo: !!(isVid && !vSrc),"
+        "      posterSrc: iSrc,"
         "      w: primary ? (primary.videoWidth || primary.naturalWidth || 0) : 0,"
         "      h: primary ? (primary.videoHeight || primary.naturalHeight || 0) : 0"
         "    });"
@@ -1380,6 +1394,11 @@ class MuseEngine:
         "document.querySelectorAll('div[class*=\"hatch-agent-bubble-bg\"] img, div[class*=\"hatch-agent-bubble-bg\"] video').forEach(function(m){"
         "  var s = m.currentSrc || m.src || '';"
         "  if(s && !s.includes('avatar') && !s.includes('emoji')) addEl(m.parentElement || m, 'agent-media');"
+        "});"
+        "document.querySelectorAll('video').forEach(function(v){"
+        "  var card=v.closest('[data-testid^=\"hatch-chat-attachment-presentation-\"]')"
+        "    || v.closest('div[class*=\"hatch-agent-bubble-bg\"]') || v;"
+        "  addEl(card, 'agent-video');"
         "});"
         "return JSON.stringify(list);"
         "})()"
@@ -1391,6 +1410,67 @@ class MuseEngine:
             return json.loads(raw) if raw else []
         except Exception:  # noqa: BLE001
             return []
+
+    _PRIME_VIDEO_ATTACHMENT_JS = r"""
+    (function(src){
+      function visible(e){
+        return e && e.getClientRects().length > 0
+          && getComputedStyle(e).visibility !== 'hidden';
+      }
+      function mediaSrc(m){
+        if(!m) return '';
+        var s=m.currentSrc||m.src||'';
+        if(!s && m.querySelector){
+          var source=m.querySelector('source[src],source[data-src]');
+          s=source?(source.src||source.getAttribute('data-src')||''):'';
+        }
+        return s||m.getAttribute('data-src')||m.getAttribute('data-video-src')||
+          m.getAttribute('data-url')||'';
+      }
+      var nodes=[...document.querySelectorAll(
+        '[data-testid^="hatch-chat-attachment-presentation-"]')];
+      var node=nodes.reverse().find(function(n){
+        var m=n.querySelector('img,video');
+        return !src || mediaSrc(m)===src;
+      });
+      if(!node) return JSON.stringify({ok:false});
+      node.dispatchEvent(new MouseEvent('mouseenter',{bubbles:true}));
+      node.dispatchEvent(new MouseEvent('mouseover',{bubbles:true}));
+      var v=node.querySelector('video');
+      var before=mediaSrc(v);
+      if(v){
+        try { v.muted=true; v.setAttribute('muted',''); v.load(); } catch(e) {}
+        try { var p=v.play(); if(p && p.catch) p.catch(function(){}); } catch(e) {}
+      }
+      if(!v){
+        var target=[...node.querySelectorAll('button,[role="button"],a,img')]
+          .find(function(e){
+            if(!visible(e)) return false;
+            var label=[e.getAttribute('aria-label')||'',e.getAttribute('title')||'',
+              e.getAttribute('data-testid')||'',e.innerText||''].join(' ');
+            return /play|播放|open|打开|view|查看/i.test(label);
+          });
+        if(target){ try { target.click(); } catch(e) {} }
+        else {
+          var media=node.querySelector('img');
+          if(media){ try { media.click(); } catch(e) {} }
+        }
+      }
+      var after=mediaSrc(node.querySelector('video'));
+      return JSON.stringify({ok:true,hasVideo:!!v,before:before,after:after});
+    })(%s)
+    """
+
+    def _prime_video_attachment(self, att: dict) -> None:
+        """Wake a Muse video card whose poster exists before its video source."""
+        if not att or not att.get("pendingVideo"):
+            return
+        try:
+            raw = self.page.js(self._PRIME_VIDEO_ATTACHMENT_JS % json.dumps(att.get("src") or ""))
+            if raw:
+                log.info("【视频附件唤醒】result=%s", str(raw)[:240])
+        except Exception as exc:  # noqa: BLE001
+            log.debug("【视频附件唤醒】失败 error=%s", exc)
 
     # ---------------- 发送 ----------------
     # 检查「文字真的进了输入框 + Send 按钮真的被渲染出来」。
@@ -1577,12 +1657,21 @@ class MuseEngine:
         last_activity = t_start
         progress_sent = 0
         resent = False
+        primed_video_sources = set()
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("客户端已断开连接，终止生成任务")
             time.sleep(0.6)
             self._scroll_bottom()
             atts = self.attachments()
+            if expect == "video":
+                for pending in atts:
+                    if not pending.get("pendingVideo"):
+                        continue
+                    pending_src = pending.get("src") or pending.get("posterSrc") or ""
+                    if pending_src and pending_src not in primed_video_sources:
+                        primed_video_sources.add(pending_src)
+                        self._prime_video_attachment(pending)
             # 严格按期望类型挑选附件，绝不接受跨模态兜底（如将视频请求降级为图片封面）
             matching_atts = []
             for a in atts:
@@ -2444,9 +2533,20 @@ class MuseEngine:
         try:
             info = self.page.js(
                 "JSON.stringify({atts:[...document.querySelectorAll('" + ATT_SEL + "')]"
-                ".map(function(a){var m=a.querySelector('img,video');return {"
+                ".map(function(a){var m=a.querySelector('img,video');"
+                "var v=a.querySelector('video');var img=a.querySelector('img');"
+                "var source=v&&v.querySelector('source[src],source[data-src]');"
+                "return {"
                 "tid:a.getAttribute('data-testid'),"
-                "src:m?(m.currentSrc||m.src||'').slice(0,60):''};}),"
+                "tag:m?m.tagName:'',"
+                "src:m?(m.currentSrc||m.src||'').slice(0,120):'',"
+                "hasVideo:!!v,"
+                "videoSrc:v?(v.currentSrc||v.src||'').slice(0,120):'',"
+                "sourceSrc:source?(source.src||source.getAttribute('data-src')||'').slice(0,120):'',"
+                "readyState:v?v.readyState:0,"
+                "networkState:v?v.networkState:0,"
+                "videoWidth:v?v.videoWidth:0,videoHeight:v?v.videoHeight:0,"
+                "poster:img?(img.currentSrc||img.src||'').slice(0,120):''};}),"
                 "buttons:[...document.querySelectorAll('button,[role=button]')]"
                 ".filter(b=>b.offsetParent!==null)"
                 ".map(b=>b.getAttribute('aria-label')||b.innerText.trim().slice(0,20))"
